@@ -1,0 +1,20 @@
+# ============================================================
+#  kibana.yml — Kibana configuration for local APM stack
+# ============================================================
+
+# Server — must listen on all interfaces for Docker
+server.host: "0.0.0.0"
+server.publicBaseUrl: "http://localhost:5601"
+
+# Elasticsearch
+elasticsearch.hosts: ["http://elasticsearch:9200"]
+elasticsearch.username: "kibana_system"
+elasticsearch.password: "${KIBANA_PASSWORD}"
+
+# Encryption keys — required by Fleet
+xpack.security.encryptionKey: "${ENCRYPTION_KEY}"
+xpack.encryptedSavedObjects.encryptionKey: "${ENCRYPTION_KEY}"
+xpack.reporting.encryptionKey: "${ENCRYPTION_KEY}"
+
+# Fleet
+xpack.fleet.enabled: true

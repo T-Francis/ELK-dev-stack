@@ -1,0 +1,141 @@
+services:
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}
+    container_name: elasticsearch
+    environment:
+      - node.name=elasticsearch
+      - cluster.name=es-apm-cluster
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.license.self_generated.type=basic
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    networks:
+      - elastic
+    healthcheck:
+      test: >
+        curl -s -u "elastic:${ELASTIC_PASSWORD}"
+        "http://localhost:9200/_cluster/health"
+        | grep -qE '"status":"(green|yellow)"'
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}
+    container_name: setup
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - KIBANA_PASSWORD=${KIBANA_PASSWORD}
+    volumes:
+      - ./scripts/setup.sh:/setup.sh:ro
+    command: bash /setup.sh
+    networks:
+      - elastic
+    restart: "no"
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION}
+    container_name: kibana
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    environment:
+      - KIBANA_PASSWORD=${KIBANA_PASSWORD}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+    volumes:
+      # kibana.yml must exist on the host before docker compose up
+      - ./kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+    ports:
+      - "5601:5601"
+    networks:
+      - elastic
+    healthcheck:
+      test: >
+        curl -s -u "elastic:${ELASTIC_PASSWORD}"
+        "http://localhost:5601/api/status"
+        | grep -q '"level":"available"'
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  fleet-server:
+    image: docker.elastic.co/beats/elastic-agent:${STACK_VERSION}
+    container_name: fleet-server
+    hostname: fleet-server
+    env_file:
+      - .fleet.env
+    environment:
+      - FLEET_SERVER_ENABLE=1
+      - FLEET_SERVER_INSECURE_HTTP=1
+      - FLEET_SERVER_HOST=fleet-server
+      - FLEET_SERVER_PORT=8220
+      - FLEET_SERVER_ELASTICSEARCH_HOST=http://elasticsearch:9200
+      - FLEET_SERVER_ELASTICSEARCH_INSECURE=true
+      - FLEET_URL=http://fleet-server:8220
+      - KIBANA_HOST=http://kibana:5601
+      - KIBANA_USERNAME=${KIBANA_USERNAME}
+      - KIBANA_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - fleet-data:/usr/share/elastic-agent/state
+    ports:
+      - "8220:8220"
+    networks:
+      - elastic
+    user: root
+    healthcheck:
+      test: curl -s --fail --max-time 5 http://fleet-server:8220/api/status | grep -q '"status":"HEALTHY"'
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
+  apm-agent:
+    image: docker.elastic.co/beats/elastic-agent:${STACK_VERSION}
+    container_name: apm-agent
+    hostname: apm-agent
+    depends_on:
+      fleet-server:
+        condition: service_healthy
+    env_file:
+      - .apm.env
+    environment:
+      - FLEET_ENROLL=1
+      - FLEET_URL=http://fleet-server:8220
+      - FLEET_INSECURE=true
+      - KIBANA_HOST=http://kibana:5601
+      - KIBANA_USERNAME=${KIBANA_USERNAME}
+      - KIBANA_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - apm-data:/usr/share/elastic-agent/state
+    ports:
+      - "8200:8200"
+    networks:
+      - elastic
+    user: root
+
+volumes:
+  esdata:
+    driver: local
+  fleet-data:
+    driver: local
+  apm-data:
+    driver: local
+
+networks:
+  elastic:
+    driver: bridge
